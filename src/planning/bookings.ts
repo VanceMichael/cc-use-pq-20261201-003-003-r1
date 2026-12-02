@@ -6,6 +6,7 @@ import { invalidateBookings, type FreightBooking } from '../operations/freight.j
 import { freshFitout, type Fitout } from '../turnover/fitout.js'
 import { newGate } from '../visitors/gate.js'
 import { transferTickets, voidEventTickets, type Ticket } from '../visitors/tickets.js'
+import type { Relocation } from '../visitors/relocation.js'
 import { type Action, VenueState } from '../service-state.js'
 import type { WriteView } from '../storage/ledger.js'
 
@@ -71,7 +72,8 @@ export class Bookings {
     roleIs(action.actor, 'facilities')
     return this.state.run(action, 'close-zone', value, db => {
       requireCondition(clock(action.minute) <= value.start, 'CLOSURE_IN_PAST', 'Closure starts in the past')
-      const closure = this.state.agenda.closure(value, [...db.list<Closure>('closures').values()], this.state.events(db))
+      const closure = this.state.agenda.closure(value, [...db.list<Closure>('closures').values()],
+        this.state.events(db), [...db.list<Relocation>('relocations').values()])
       db.set('closures', closure.id, closure)
       db.emit('zone.closure-recorded', null, { closure })
       return closure
@@ -82,6 +84,9 @@ export class Bookings {
     if (record.revision !== revision || record.state !== 'scheduled') {
       throw new BusinessError('STALE_EVENT', 'The event no longer has that scheduled revision', { revision: record.revision })
     }
+    const activeRelocation = [...db.list<Relocation>('relocations').values()]
+      .some(item => item.sourceEventId === record.id && item.stage !== 'closed')
+    requireCondition(!activeRelocation, 'RELOCATION_ACTIVE', 'An active relocation keeps the original activity locked')
     requireCondition(clock(minute) < record.setup.start, 'EVENT_UNDER_WAY', 'Cannot change a schedule once setup starts')
     requireCondition(db.get<Fitout>('fitouts', record.id)?.stage === 'waiting',
       'EVENT_UNDER_WAY', 'Fit-out already started')
@@ -90,7 +95,8 @@ export class Bookings {
   }
 
   private reserve(db: WriteView, agenda: Agenda, proposal: EventProposal) {
-    return agenda.reserve(proposal, this.state.events(db), [...db.list<Closure>('closures').values()])
+    return agenda.reserve(proposal, this.state.events(db), [...db.list<Closure>('closures').values()],
+      [...db.list<Relocation>('relocations').values()])
   }
 
   private putWithHandoff(db: WriteView, event: ScheduledEvent): void {

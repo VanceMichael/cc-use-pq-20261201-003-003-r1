@@ -4,7 +4,9 @@ import { clearance, type Handoff, type Operator } from './turnover/handoff.js'
 import type { FreightBooking } from './operations/freight.js'
 import type { Gate } from './visitors/gate.js'
 import type { Ticket } from './visitors/tickets.js'
-import { notice, type NoticeKind } from './operations/notices.js'
+import type { Relocation } from './visitors/relocation.js'
+import type { Fitout } from './turnover/fitout.js'
+import { notice, relocationNotice, type NoticeKind } from './operations/notices.js'
 import { Ledger, type Envelope, type ReadView, type WriteView } from './storage/ledger.js'
 
 export interface Action {
@@ -55,6 +57,18 @@ export class VenueState {
     return value
   }
 
+  relocation(db: ReadView, id: string): Relocation {
+    const value = db.get<Relocation>('relocations', identifier(id))
+    if (!value) throw new BusinessError('UNKNOWN_ITEM', 'Relocation does not exist', { id })
+    return value
+  }
+
+  relocationFitout(db: ReadView, relocation: Relocation): Fitout {
+    const value = db.get<Fitout>('fitouts', relocation.id)
+    requireCondition(value, 'UNKNOWN_ITEM', 'No relocation commissioning record exists')
+    return value
+  }
+
   predecessorBlock(db: ReadView, event: ScheduledEvent, minute: number): string | null {
     const predecessor = this.agenda.predecessor(this.events(db), event)
     return clearance(db.list<Handoff>('handoffs'), event, predecessor, minute)
@@ -65,6 +79,15 @@ export class VenueState {
     db.set('bulletins', bulletin.id, bulletin)
     db.setAll('deliveries', deliveries)
     db.emit('notice.published', event.id, { bulletinId: bulletin.id, kind })
+  }
+
+  sendRelocation(db: WriteView, source: ScheduledEvent, relocation: Relocation,
+    kind: Parameters<typeof relocationNotice>[3], minute: number, text: string): void {
+    const { bulletin, deliveries } = relocationNotice(source, relocation.id, db.version, kind,
+      relocation.destinationZoneId, relocation.window, minute, text)
+    db.set('bulletins', bulletin.id, bulletin)
+    db.setAll('deliveries', deliveries)
+    db.emit('notice.published', source.id, { bulletinId: bulletin.id, kind, relocationId: relocation.id })
   }
 
   requireOrganizer(actor: Operator, event: Pick<ScheduledEvent, 'organizerId'>): void {

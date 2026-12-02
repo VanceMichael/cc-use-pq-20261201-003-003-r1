@@ -2,6 +2,7 @@ import { BusinessError, identifier, label, requireCondition } from '../domain.js
 import { eventKinds, zonesKinds, type EventProposal, type ResourcePool, type Site, type Zone } from '../planning/agenda.js'
 import { purposes, type BookingInput } from '../operations/freight.js'
 import { ticketClasses, type TicketInput } from '../visitors/tickets.js'
+import type { RelocationPlanInput } from '../visitors/relocation.js'
 import type { FitoutReport } from '../turnover/fitout.js'
 import { roles, type Operator } from '../turnover/handoff.js'
 
@@ -84,6 +85,23 @@ export function ticketInput(value: unknown): TicketInput {
     id: identifier(string(body, 'id')), eventId: identifier(string(body, 'eventId')),
     ticketClass: option(body, 'ticketClass', ticketClasses), holder: string(body, 'holder'),
     party: integer(body, 'party'),
+  }
+}
+
+export function relocationPlanInput(value: unknown): RelocationPlanInput {
+  const body = known(fields(value), [
+    'id', 'sourceEventId', 'destinationZoneId', 'reason', 'offeredSeats', 'responseDeadline',
+    'window', 'destinationWatts',
+  ])
+  return {
+    id: identifier(string(body, 'id')),
+    sourceEventId: identifier(string(body, 'sourceEventId')),
+    destinationZoneId: identifier(string(body, 'destinationZoneId')),
+    reason: label(string(body, 'reason')),
+    offeredSeats: integer(body, 'offeredSeats'),
+    responseDeadline: integer(body, 'responseDeadline'),
+    window: timeRange(body.window),
+    destinationWatts: integer(body, 'destinationWatts'),
   }
 }
 

@@ -163,6 +163,11 @@ function getResponse(router: CommandRouter, directory: OperatorDirectory, req: I
     if (resource[1] === 'docks') return router.board.dock(id, actor, now)
     return router.board.gateQueue(actor, id)
   }
+  const relocationResource = /^\/v1\/relocations\/([^/]+)$/.exec(path)
+  if (relocationResource) {
+    allowedQuery(url, [])
+    return router.board.relocation(actor, pathId(relocationResource[1]), now)
+  }
   throw new BusinessError('UNKNOWN_ROUTE', 'Route not found')
 }
 

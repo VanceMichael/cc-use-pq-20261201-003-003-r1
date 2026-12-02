@@ -1,5 +1,6 @@
 import { at, BusinessError, clock, contains, identifier, interval, label, overlaps, peakDemand,
   quantity, requireCondition, requireItem, textCompare, unique, type Interval, type Reservation } from '../domain.js'
+import type { Relocation } from '../visitors/relocation.js'
 
 export const zonesKinds = ['hall', 'outdoor', 'court'] as const
 export type ZoneKind = typeof zonesKinds[number]
@@ -117,7 +118,8 @@ export class Agenda {
     }
   }
 
-  reserve(value: EventProposal, events: ScheduledEvent[], closures: Closure[]): EventProposal {
+  reserve(value: EventProposal, events: ScheduledEvent[], closures: Closure[],
+    relocations: Relocation[] = []): EventProposal {
     const event = this.proposal(value)
     const zone = this.zone(event.zoneId)
     const window = occupation(event)
@@ -130,6 +132,13 @@ export class Agenda {
     for (const closure of closures) {
       if (closure.zoneId === zone.id && overlaps(window, closure)) {
         throw new BusinessError('ZONE_CLOSED', 'The zone has a scheduled closure', { closureId: closure.id })
+      }
+    }
+    for (const relocation of relocations) {
+      if (relocation.stage === 'closed') continue
+      if (relocation.destinationZoneId === zone.id && overlaps(window, relocation.window)) {
+        throw new BusinessError('ZONE_OCCUPIED', 'The zone is committed to a weather relocation',
+          { relocationId: relocation.id, zoneId: zone.id })
       }
     }
     const combined = [...scheduled, { ...event, revision: 0, state: 'scheduled' } satisfies ScheduledEvent]
@@ -158,7 +167,7 @@ export class Agenda {
     return event
   }
 
-  closure(value: Closure, existing: Closure[], events: ScheduledEvent[]): Closure {
+  closure(value: Closure, existing: Closure[], events: ScheduledEvent[], relocations: Relocation[] = []): Closure {
     const zone = this.zone(value.zoneId)
     const candidate = {
       id: identifier(value.id), zoneId: zone.id, reason: label(value.reason), ...interval(value.start, value.end),
@@ -169,6 +178,13 @@ export class Agenda {
     const affected = events.filter(event => event.state === 'scheduled' && event.zoneId === zone.id &&
       overlaps(candidate, occupation(event))).map(event => event.id)
     if (affected.length) throw new BusinessError('ACTIVITY_BOOKED', 'An event still occupies the closure window', { affected })
+    for (const relocation of relocations) {
+      if (relocation.stage !== 'closed' && relocation.destinationZoneId === zone.id &&
+          overlaps(candidate, relocation.window)) {
+        throw new BusinessError('ACTIVITY_BOOKED', 'A relocation still occupies the closure window',
+          { affected: [relocation.id] })
+      }
+    }
     return candidate
   }
 

@@ -6,6 +6,7 @@ import type { Fitout } from '../turnover/fitout.js'
 import { roleIs } from '../turnover/handoff.js'
 import { activeHolds, admission, close, hold, lift, open, type Gate } from './gate.js'
 import { admit, exit, issue, ticketTotals, type Ticket, type TicketInput, voidTicket } from './tickets.js'
+import { acceptedRelocation, markSourceExit, sourceEntryBlocked, type Relocation } from './relocation.js'
 
 export class AdmissionDesk {
   constructor(private readonly service: VenueState) {}
@@ -25,6 +26,8 @@ export class AdmissionDesk {
       const ticket = this.service.ticket(db, id)
       const event = this.service.event(db, ticket.eventId)
       this.service.requireOrganizer(action.actor, event)
+      requireCondition(acceptedRelocation(db.list<Relocation>('relocations').values(), ticket) === undefined,
+        'RELOCATION_COMMITTED', 'A ticket with an accepted alternative seat cannot be voided')
       const value = voidTicket(ticket, reason)
       db.emit('ticket.void', event.id, { ticket: value.id, party: value.party })
       return db.set('tickets', id, value)
@@ -84,6 +87,10 @@ export class AdmissionDesk {
       const ticket = this.service.ticket(db, ticketId)
       requireCondition(ticket.eventId === presentedEvent, 'WRONG_EVENT', 'Ticket belongs to another event')
       const event = this.service.event(db, presentedEvent)
+      const relocations = [...db.list<Relocation>('relocations').values()]
+      // Once a relocation is under way the original gate never re-admits, even with a valid ticket.
+      const relocationReasons = sourceEntryBlocked(relocations, presentedEvent, ticket)
+      if (relocationReasons.length) throw new BusinessError('ENTRY_BLOCKED', 'Ticket cannot enter now', { reasons: relocationReasons })
       const gate = this.service.gate(db, event)
       const previous = this.service.predecessorBlock(db, event, action.minute)
       const verdict = admission(gate, event, previous, action.minute)
@@ -111,6 +118,15 @@ export class AdmissionDesk {
         'OUT_OF_ORDER', 'Exit precedes latest gate action')
       db.set('tickets', ticketId, exit(ticket, action.minute))
       db.set('gates', event.id, { ...gate, lastAction: action.minute })
+      // A departure at the original zone is the prerequisite for indoor entry; mirror it onto the
+      // relocation. The departure itself must never fail because the relocation bookkeeping is already settled.
+      const relocation = acceptedRelocation(db.list<Relocation>('relocations').values(), ticket)
+      const response = relocation?.responses.find(item => item.ticketId === ticketId)
+      if (relocation && response?.requiresExit && response.sourceExitedAt === null) {
+        const updated = markSourceExit(relocation, ticket, action.minute)
+        db.set('relocations', relocation.id, updated)
+        db.emit('relocation.source-exit', event.id, { relocationId: relocation.id, ticket: ticketId })
+      }
       const totals = ticketTotals(db.list<Ticket>('tickets').values(), event)
       db.emit('gate.check-out', event.id, { ticket: ticketId, party: ticket.party, inside: totals.inside })
       return { ticket: ticketId, inside: totals.inside }

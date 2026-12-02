@@ -1,9 +1,10 @@
-import { clock, identifier, label, quantity, requireCondition, requireItem, textCompare } from '../domain.js'
+import { clock, identifier, label, quantity, requireCondition, requireItem, textCompare, type Interval } from '../domain.js'
 import type { ScheduledEvent } from '../planning/agenda.js'
 import { roleIs, type Operator, type Role } from '../turnover/handoff.js'
 
 export type Audience = 'organizer' | 'logistics' | 'gate' | 'public'
-export type NoticeKind = 'scheduled' | 'revised' | 'cancelled' | 'released' | 'admissions-open' | 'admissions-held' | 'admissions-restored' | 'admissions-closed'
+export type NoticeKind = 'scheduled' | 'revised' | 'cancelled' | 'released' | 'admissions-open' | 'admissions-held' |
+  'admissions-restored' | 'admissions-closed' | 'relocation-open' | 'relocation-finalized' | 'relocation-closed'
 
 export interface Notice {
   id: string
@@ -37,6 +38,9 @@ const targets: Record<NoticeKind, Audience[]> = {
   'admissions-held': ['organizer', 'gate', 'public'],
   'admissions-restored': ['organizer', 'gate', 'public'],
   'admissions-closed': ['gate', 'public'],
+  'relocation-open': ['organizer', 'gate', 'public'],
+  'relocation-finalized': ['organizer', 'gate', 'public'],
+  'relocation-closed': ['gate', 'public'],
 }
 
 export function notice(event: ScheduledEvent, version: number, kind: NoticeKind,
@@ -47,6 +51,29 @@ export function notice(event: ScheduledEvent, version: number, kind: NoticeKind,
     id, version, eventId: event.id, eventRevision: event.revision, kind, zoneId: event.zoneId,
     title: event.title, minute: clock(minute), publicStart: event.publicHours.start,
     publicEnd: event.publicHours.end, text: label(text), targets: [...audience],
+  }
+  const deliveries: Delivery[] = []
+  for (const target of audience) {
+    if (target !== 'public') deliveries.push({
+      id: id + '-' + target, noticeId: id, audience: target, acknowledgedAt: null, acknowledgedBy: null,
+    })
+  }
+  return { bulletin, deliveries }
+}
+
+/**
+ * Relocation bulletins describe session-level timing and zones only. They never carry ticket
+ * identifiers, holder names or any individual itinerary.
+ */
+export function relocationNotice(source: ScheduledEvent, relocationId: string, version: number,
+  kind: Extract<NoticeKind, 'relocation-open' | 'relocation-finalized' | 'relocation-closed'>,
+  zoneId: string, window: Interval, minute: number, text: string): { bulletin: Notice; deliveries: Delivery[] } {
+  const id = 'n' + version + '-' + kind + '-' + relocationId
+  const audience = targets[kind]
+  const bulletin: Notice = {
+    id, version, eventId: source.id, eventRevision: source.revision, kind, zoneId,
+    title: source.title, minute: clock(minute), publicStart: window.start, publicEnd: window.end,
+    text: label(text), targets: [...audience],
   }
   const deliveries: Delivery[] = []
   for (const target of audience) {

@@ -5,6 +5,7 @@ import { type Action, VenueState } from '../service-state.js'
 import { roleIs, type Handoff, type Operator } from '../turnover/handoff.js'
 import { admission, type Gate, activeHolds } from '../visitors/gate.js'
 import { ticketTotals, type Ticket } from '../visitors/tickets.js'
+import { relocationTotals, sortRelocations, type Relocation } from '../visitors/relocation.js'
 import { operationsBoard } from './readiness.js'
 import { dockBoard, type FreightBooking } from './freight.js'
 import { acknowledge, inbox, publicNotices, type Delivery, type Notice } from './notices.js'
@@ -16,19 +17,44 @@ export class ControlBoard {
     return this.service.ledger.read(db => {
       const current = clock(minute)
       const events = this.service.agenda.scheduled(this.service.events(db), current, horizon)
+      const relocations = sortRelocations(db.list<Relocation>('relocations').values())
+        .filter(item => item.window.start < current + horizon)
+      // A source activity keeps its relocated marker while the relocation window is still relevant,
+      // even immediately after the alternative session has been closed.
+      const relocatedSourceIds = new Set(relocations
+        .filter(item => item.window.end >= current || item.stage !== 'closed')
+        .map(item => item.sourceEventId))
       const summaries = events.map(event => {
         const gate = this.service.gate(db, event)
         const previous = this.service.predecessorBlock(db, event, current)
-        const state = current >= event.publicHours.end ? 'ended'
-          : current < event.publicHours.start ? 'upcoming'
-            : admission(gate, event, previous, current).allowed ? 'admitting'
-              : gate.closedAt !== null && gate.closedAt <= current ? 'closed' : 'waiting'
+        const state = relocatedSourceIds.has(event.id) ? 'relocated'
+          : current >= event.publicHours.end ? 'ended'
+            : current < event.publicHours.start ? 'upcoming'
+              : admission(gate, event, previous, current).allowed ? 'admitting'
+                : gate.closedAt !== null && gate.closedAt <= current ? 'closed' : 'waiting'
         return {
           id: event.id, title: event.title, kind: event.kind, revision: event.revision,
           zone: this.service.agenda.zone(event.zoneId).name, publicHours: event.publicHours, state,
         }
       })
-      return { version: db.version, events: summaries }
+      // Public relocation timetable: aggregate counts and windows only, never ticket ids or holder itineraries.
+      const publicRelocations = relocations.map(record => {
+        const totals = relocationTotals(record, db.list<Ticket>('tickets').values())
+        return {
+          id: record.id,
+          sourceEventId: record.sourceEventId,
+          zone: this.service.agenda.zone(record.destinationZoneId).name,
+          stage: record.stage,
+          window: record.window,
+          responseDeadline: record.responseDeadline,
+          offeredSeats: totals.offered,
+          committedSeats: totals.committed,
+          remainingSeats: totals.remaining,
+          awaitingDeparture: totals.awaitingExit,
+          acceptingChoices: record.stage === 'candidate' && current <= record.responseDeadline,
+        }
+      })
+      return { version: db.version, events: summaries, relocations: publicRelocations }
     })
   }
 
@@ -162,6 +188,33 @@ export class ControlBoard {
         version: db.version, stage: gates?.stage, counts: ticketTotals(tickets, event),
         inside: tickets.filter(item => item.state === 'inside').map(item =>
           ({ id: item.id, party: item.party, class: item.ticketClass, arrived: item.enteredAt })),
+      }
+    })
+  }
+
+  relocation(actor: Operator, relocationId: string, minute: number) {
+    roleIs(actor, 'organizer', 'gate', 'facilities', 'inspector')
+    return this.service.ledger.read(db => {
+      const record = this.service.relocation(db, relocationId)
+      const source = this.service.event(db, record.sourceEventId)
+      if (actor.role === 'organizer') this.service.requireOrganizer(actor, source)
+      const fitout = this.service.relocationFitout(db, record)
+      const tickets = db.list<Ticket>('tickets')
+      const totals = relocationTotals(record, tickets.values())
+      // Joint traceability: each alternative seat links back to its original ticket and entry/exit record.
+      const responses = record.responses
+        .map(response => {
+          const original = tickets.get(response.ticketId)
+          return {
+            ...response,
+            originalState: original?.state ?? null,
+            originalEnteredAt: original?.enteredAt ?? null,
+            originalExitedAt: original?.exitedAt ?? null,
+          }
+        })
+        .sort((a, b) => textCompare(a.ticketId, b.ticketId))
+      return {
+        version: db.version, asOf: clock(minute), relocation: record, fitout, totals, responses,
       }
     })
   }
